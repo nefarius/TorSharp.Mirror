@@ -20,6 +20,7 @@ import re
 import subprocess
 import sys
 from datetime import datetime, timezone
+from functools import cache
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urljoin
@@ -33,7 +34,9 @@ PRIVOXY_WINDOWS_BASE_URL = "https://www.silvester.org.uk/privoxy/Windows/"
 
 # Base URL for mirror release assets.  Consumers use the /latest/ redirect so
 # they always get the most-recent release without needing to know the tag name.
-MIRROR_RELEASE_BASE_URL = "https://github.com/nefarius/TorSharp.Mirror/releases/latest/download/"
+MIRROR_RELEASES_URL = "https://github.com/nefarius/TorSharp.Mirror/releases/"
+MIRROR_RELEASE_BASE_URL = f"{MIRROR_RELEASES_URL}latest/download/"
+MIRROR_LATEST_RELEASE_API = "https://api.github.com/repos/nefarius/TorSharp.Mirror/releases/latest"
 
 # Restrict to Debian stable releases whose dependencies are present on
 # the Ubuntu LTS versions TorSharp officially supports (22.04, 24.04).
@@ -258,6 +261,51 @@ def _safe_privoxy_name(version: str, arch_or_ext: str, extension: str) -> str:
     return f"privoxy_{version}_{arch_or_ext}.{extension}"
 
 
+@cache
+def _previous_privoxy() -> tuple[str, dict] | None:
+    """Load the previous manifest and pin its assets to the same release tag."""
+    try:
+        release = json.loads(fetch_text(MIRROR_LATEST_RELEASE_API))
+        tag = quote(release["tag_name"], safe="")
+        base_url = f"{MIRROR_RELEASES_URL}download/{tag}/"
+        manifest = json.loads(fetch_text(base_url + "manifest.json"))
+    except (HTTPError, URLError) as exc:
+        print(f"  WARNING: Could not load the previous mirror manifest ({exc})", flush=True)
+        return None
+    return base_url, manifest["privoxy"]
+
+
+def _download_previous_privoxy(key: str, output_dir: Path) -> dict | None:
+    previous = _previous_privoxy()
+    if previous is None:
+        return None
+    base_url, entries = previous
+    entry = entries.get(key)
+    if entry is None:
+        return None
+
+    version = entry["version"]
+    expected = entry["sha256"]
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", version) or not re.fullmatch(r"[a-f0-9]{64}", expected):
+        raise RuntimeError(f"Invalid previous Privoxy manifest entry for {key}")
+
+    arch, extension = ("windows", "zip") if key == "windows" else (key.removeprefix("linux-"), "deb")
+    filename = _safe_privoxy_name(version, arch, extension)
+    url = base_url + filename
+    print(f"  Carrying forward Privoxy {version} for {key} from {url}", flush=True)
+    try:
+        data = _fetch(url, timeout=180)
+    except (HTTPError, URLError) as exc:
+        print(f"  WARNING: Could not download the previous Privoxy package ({exc})", flush=True)
+        return None
+
+    if sha256_bytes(data) != expected:
+        raise RuntimeError(f"SHA256 mismatch for previous mirror asset {filename}")
+
+    (output_dir / filename).write_bytes(data)
+    return {**entry, "url": MIRROR_RELEASE_BASE_URL + filename}
+
+
 def _apt_download_privoxy(deb_arch: str, output_dir: Path) -> dict | None:
     """
     Fallback: download Privoxy via apt-get download from the system package
@@ -333,15 +381,14 @@ def _apt_download_privoxy(deb_arch: str, output_dir: Path) -> dict | None:
 
 
 def download_privoxy_linux(output_dir: Path) -> dict:
-    # Try silvester.org.uk first; fall back to apt-get if the host blocks the
-    # runner's IP (HTTP 403/timeout is common from GitHub Actions IP ranges).
+    # Prefer upstream, then the previous mirror release, then apt-get.
     silvester_ok = True
     versions: list = []
     try:
         versions = _parse_stable_versions(PRIVOXY_DEBIAN_BASE_URL, debian=True)
         versions.sort(reverse=True)  # newest first
     except (HTTPError, URLError) as exc:
-        print(f"  WARNING: Could not list silvester.org.uk ({exc}) — will use apt fallback for all arches", flush=True)
+        print(f"  WARNING: Could not list silvester.org.uk ({exc}) — using fallbacks", flush=True)
         silvester_ok = False
 
     # Architectures may not all be present in the same release directory
@@ -363,7 +410,7 @@ def download_privoxy_linux(output_dir: Path) -> dict:
                 try:
                     links = get_links(dir_url)
                 except (HTTPError, URLError) as exc:
-                    print(f"  WARNING: Could not fetch {dir_url} ({exc}) — switching to apt fallback for {key}", flush=True)
+                    print(f"  WARNING: Could not fetch {dir_url} ({exc}) — using fallbacks for {key}", flush=True)
                     break
 
                 filename = next(
@@ -379,7 +426,7 @@ def download_privoxy_linux(output_dir: Path) -> dict:
                 try:
                     download_file(url, raw_dest)
                 except (HTTPError, URLError) as exc:
-                    print(f"  WARNING: Download of {filename} failed ({exc}) — switching to apt fallback for {key}", flush=True)
+                    print(f"  WARNING: Download of {filename} failed ({exc}) — using fallbacks for {key}", flush=True)
                     break
 
                 # Rename to a safe ASCII-only name to avoid GitHub URL-encoding issues.
@@ -405,6 +452,12 @@ def download_privoxy_linux(output_dir: Path) -> dict:
                 break
 
         if not found:
+            entry = _download_previous_privoxy(key, output_dir)
+            if entry:
+                entries[key] = entry
+                found = True
+
+        if not found:
             print(f"\n  Falling back to apt-get download for Privoxy {deb_arch}...", flush=True)
             entry = _apt_download_privoxy(deb_arch, output_dir)
             if entry:
@@ -417,10 +470,14 @@ def download_privoxy_linux(output_dir: Path) -> dict:
     return entries
 
 
+class WindowsPrivoxyUnavailable(RuntimeError):
+    """The upstream listings do not contain a usable Windows package."""
+
+
 def download_privoxy_windows(output_dir: Path) -> dict:
     versions = _parse_stable_versions(PRIVOXY_WINDOWS_BASE_URL)
     if not versions:
-        raise RuntimeError("No stable Privoxy version found at " + PRIVOXY_WINDOWS_BASE_URL)
+        raise WindowsPrivoxyUnavailable("No stable Privoxy version found at " + PRIVOXY_WINDOWS_BASE_URL)
     versions.sort(reverse=True)
     ver_tuple, ver_str, dir_name = versions[0]
 
@@ -434,7 +491,7 @@ def download_privoxy_windows(output_dir: Path) -> dict:
         None,
     )
     if not filename:
-        raise RuntimeError(f"No Privoxy Windows .zip found at {dir_url}")
+        raise WindowsPrivoxyUnavailable(f"No Privoxy Windows .zip found at {dir_url}")
 
     url = dir_url + filename
     raw_dest = output_dir / filename
@@ -480,7 +537,14 @@ def main() -> int:
     privoxy_entries = download_privoxy_linux(output_dir)
 
     print("\n=== Downloading Privoxy (Windows) ===", flush=True)
-    privoxy_entries.update(download_privoxy_windows(output_dir))
+    try:
+        privoxy_entries.update(download_privoxy_windows(output_dir))
+    except (URLError, WindowsPrivoxyUnavailable) as exc:
+        print(f"  WARNING: Could not download Windows Privoxy from upstream ({exc})", flush=True)
+        entry = _download_previous_privoxy("windows", output_dir)
+        if entry is None:
+            raise
+        privoxy_entries["windows"] = entry
 
     manifest = {
         "schemaVersion": 1,
