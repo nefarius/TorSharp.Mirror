@@ -11,8 +11,9 @@ down, or change their URL structure without notice.
 This mirror:
 
 - Downloads the latest stable **Tor expert bundles** from
-  [dist.torproject.org](https://dist.torproject.org/torbrowser/) for all supported
-  platforms (Windows x86/x86_64, Linux x86/x86_64).
+  [dist.torproject.org](https://dist.torproject.org/torbrowser/) for Windows x86/x86_64
+  and Linux x86_64. The mirror includes Linux x86 when the upstream release lists
+  it. Tor Browser 16 ended support for 32-bit Linux.
 - Downloads the latest stable **Privoxy** packages from
   [silvester.org.uk/privoxy](https://www.silvester.org.uk/privoxy/) for
   Windows and Linux (i386, amd64 .deb).
