@@ -3,8 +3,8 @@
 TorSharp mirror refresh script.
 
 Downloads the latest Tor expert bundles and Privoxy packages from their
-official upstream sources, verifies SHA256 checksums (and Tor's signed
-sums file), then emits a manifest.json ready for publishing as a GitHub
+official upstream sources, verifies Tor bundle SHA256 checksums, then
+emits a manifest.json ready for publishing as a GitHub
 Release asset.
 
 Usage:
@@ -145,26 +145,29 @@ def download_tor(version: str, output_dir: Path) -> dict:
         parts = line.strip().split(None, 1)
         if len(parts) == 2:
             digest, fname = parts
-            expected[fname.lstrip("./").strip()] = digest.lower()
+            expected[fname.lstrip("*./")] = digest.lower()
 
     entries: dict[str, dict] = {}
     for os_name, arch, key in TOR_PLATFORMS:
         filename = f"tor-expert-bundle-{os_name}-{arch}-{version}.tar.gz"
+        exp = expected.get(filename)
+        if exp is None and key == "linux-x86":
+            # Tor 16 retired 32-bit Linux. Older releases can still list it.
+            print(f"  Skipping {filename}: not listed in the upstream SHA256 sums", flush=True)
+            continue
+        if exp is None or not re.fullmatch(r"[a-f0-9]{64}", exp):
+            raise RuntimeError(f"No valid SHA256 checksum for {filename} in {sums_url}")
+
         url = f"{ver_url}{filename}"
         dest = output_dir / filename
 
         print(f"\n  Downloading {filename}", flush=True)
         actual = download_file(url, dest)
 
-        # Verify against official sums
-        exp = expected.get(filename)
-        if exp and actual != exp:
+        if actual != exp:
             raise RuntimeError(
                 f"SHA256 mismatch for {filename}:\n  expected {exp}\n  got      {actual}"
             )
-        if not exp:
-            print(f"  WARNING: {filename} not found in sums file — checksum unverified", flush=True)
-
         entries[key] = {
             "version": version,
             "upstreamUrl": url,
