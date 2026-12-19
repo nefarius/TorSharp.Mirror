@@ -16,7 +16,9 @@ This mirror:
   it. Tor Browser 16 ended support for 32-bit Linux.
 - Downloads the latest stable **Privoxy** packages from
   [silvester.org.uk/privoxy](https://www.silvester.org.uk/privoxy/) for
-  Windows and Linux (i386, amd64 .deb).
+  Windows and Linux (i386, amd64 .deb). When upstream is unavailable, the
+  mirror can carry forward packages after verifying their SHA256 digests
+  against the previous release manifest.
 - Verifies every Tor artifact against the **official SHA256 sums** published alongside
   each release at dist.torproject.org.
 - Publishes everything as a **GitHub Release** with a signed `manifest.json` that lists
