@@ -470,10 +470,14 @@ def download_privoxy_linux(output_dir: Path) -> dict:
     return entries
 
 
+class WindowsPrivoxyUnavailable(RuntimeError):
+    """The upstream listings do not contain a usable Windows package."""
+
+
 def download_privoxy_windows(output_dir: Path) -> dict:
     versions = _parse_stable_versions(PRIVOXY_WINDOWS_BASE_URL)
     if not versions:
-        raise RuntimeError("No stable Privoxy version found at " + PRIVOXY_WINDOWS_BASE_URL)
+        raise WindowsPrivoxyUnavailable("No stable Privoxy version found at " + PRIVOXY_WINDOWS_BASE_URL)
     versions.sort(reverse=True)
     ver_tuple, ver_str, dir_name = versions[0]
 
@@ -487,7 +491,7 @@ def download_privoxy_windows(output_dir: Path) -> dict:
         None,
     )
     if not filename:
-        raise RuntimeError(f"No Privoxy Windows .zip found at {dir_url}")
+        raise WindowsPrivoxyUnavailable(f"No Privoxy Windows .zip found at {dir_url}")
 
     url = dir_url + filename
     raw_dest = output_dir / filename
@@ -535,7 +539,7 @@ def main() -> int:
     print("\n=== Downloading Privoxy (Windows) ===", flush=True)
     try:
         privoxy_entries.update(download_privoxy_windows(output_dir))
-    except (HTTPError, URLError) as exc:
+    except (URLError, WindowsPrivoxyUnavailable) as exc:
         print(f"  WARNING: Could not download Windows Privoxy from upstream ({exc})", flush=True)
         entry = _download_previous_privoxy("windows", output_dir)
         if entry is None:
